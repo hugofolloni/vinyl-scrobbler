@@ -5,10 +5,23 @@ import { Login } from './components/Login';
 import { Header } from './components/Header';
 import { Search } from './components/Search';
 import { VinylPlayer } from './components/VinylPlayer';
-import { Footer } from './components/Footer'
+import { Footer } from './components/Footer';
 import './index.css';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5010';
+const RECENT_ALBUMS_KEY = 'lastfm_recent_albums';
+const MAX_RECENT_ALBUMS = 8;
+
+function loadRecentAlbums(): SearchResultItem[] {
+  try {
+    const raw = localStorage.getItem(RECENT_ALBUMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export default function App() {
   const [sessionKey, setSessionKey] = useState<string | null>(() => {
@@ -50,7 +63,8 @@ export default function App() {
   const [initialPlayback] = useState(() => getInitialPlaybackState());
 
   const [appState, setAppState] = useState<AppState>(() => {
-    const hasCredentials = new URLSearchParams(window.location.search).get('sk') || localStorage.getItem('lastfm_sk');
+    const hasCredentials =
+      new URLSearchParams(window.location.search).get('sk') || localStorage.getItem('lastfm_sk');
     if (!hasCredentials) return 'UNAUTHENTICATED';
     if (initialPlayback) return initialPlayback.state;
     return 'SEARCHING';
@@ -60,8 +74,11 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
-  
-  const [selectedAlbum, setSelectedAlbum] = useState<AlbumDetails | null>(initialPlayback?.album || null);
+  const [recentAlbums, setRecentAlbums] = useState<SearchResultItem[]>(() => loadRecentAlbums());
+
+  const [selectedAlbum, setSelectedAlbum] = useState<AlbumDetails | null>(
+    initialPlayback?.album || null
+  );
   const [currentTrackIndex, setCurrentTrackIndex] = useState<number>(initialPlayback?.index || 0);
   const [isPlaying, setIsPlaying] = useState(initialPlayback?.state === 'SCROBBLING');
 
@@ -80,11 +97,14 @@ export default function App() {
   const fetchSearchResults = async (query: string) => {
     setLoadingSearch(true);
     try {
-      const response = await axios.get(`${API_BASE_URL}/api/album/search?q=${encodeURIComponent(query)}`, {
-        headers: {
-          'ngrok-skip-browser-warning': 'true'
+      const response = await axios.get(
+        `${API_BASE_URL}/api/album/search?q=${encodeURIComponent(query)}`,
+        {
+          headers: {
+            'ngrok-skip-browser-warning': 'true',
+          },
         }
-      });
+      );
       setSearchResults(response.data);
       setShowDropdown(true);
     } catch (err) {
@@ -108,16 +128,19 @@ export default function App() {
     if (!isPlaying || !selectedAlbum || appState !== 'SCROBBLING') return;
 
     const currentTrack = selectedAlbum.tracks[currentTrackIndex];
-    const startTime = parseInt(localStorage.getItem('lastfm_scrobble_start') || Date.now().toString(), 10);
+    const startTime = parseInt(
+      localStorage.getItem('lastfm_scrobble_start') || Date.now().toString(),
+      10
+    );
 
     let previousTracksMs = 0;
     for (let i = 0; i < currentTrackIndex; i++) {
       previousTracksMs += selectedAlbum.tracks[i].durationInSeconds * 1000;
     }
 
-    const trackEndTime = startTime + previousTracksMs + (currentTrack.durationInSeconds * 1000);
+    const trackEndTime = startTime + previousTracksMs + currentTrack.durationInSeconds * 1000;
     const now = Date.now();
-    const waitTimeMs = Math.max(0, trackEndTime - now); 
+    const waitTimeMs = Math.max(0, trackEndTime - now);
 
     const isLastTrack = currentTrackIndex === selectedAlbum.tracks.length - 1;
 
@@ -135,6 +158,33 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [isPlaying, currentTrackIndex, selectedAlbum, appState]);
 
+  const recordRecentAlbum = (album: AlbumDetails) => {
+    const entry: SearchResultItem = {
+      name: album.album,
+      artist: album.artist,
+      imageUrl: album.imageUrl,
+    };
+
+    setRecentAlbums((prev) => {
+      const filtered = prev.filter(
+        (item) =>
+          !(
+            item.artist.trim().toLowerCase() === entry.artist.trim().toLowerCase() &&
+            item.name.trim().toLowerCase() === entry.name.trim().toLowerCase()
+          )
+      );
+      const updated = [entry, ...filtered].slice(0, MAX_RECENT_ALBUMS);
+
+      try {
+        localStorage.setItem(RECENT_ALBUMS_KEY, JSON.stringify(updated));
+      } catch (err) {
+        console.error(err);
+      }
+
+      return updated;
+    });
+  };
+
   const handleSearchChange = (val: string) => {
     setSearchTerm(val);
     if (val.trim().length < 3) {
@@ -146,13 +196,16 @@ export default function App() {
   const handleSelectAlbum = async (artist: string, albumName: string) => {
     setShowDropdown(false);
     setSearchTerm('');
-    
+
     try {
-      const response = await axios.get(`${API_BASE_URL}/api/album/info?artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(albumName)}`, {
-        headers: {
-          'ngrok-skip-browser-warning': 'true'
+      const response = await axios.get(
+        `${API_BASE_URL}/api/album/info?artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(albumName)}`,
+        {
+          headers: {
+            'ngrok-skip-browser-warning': 'true',
+          },
         }
-      });
+      );
       setSelectedAlbum(response.data);
       setCurrentTrackIndex(0);
       setIsPlaying(false);
@@ -166,11 +219,12 @@ export default function App() {
     if (!selectedAlbum || !sessionKey) return;
     try {
       await axios.post(`${API_BASE_URL}/api/webscrobbler/scrobble`, {
-        artist: selectedAlbum.artist, 
-        album: selectedAlbum.album, 
-        sessionKey
+        artist: selectedAlbum.artist,
+        album: selectedAlbum.album,
+        sessionKey,
       });
-      
+
+      recordRecentAlbum(selectedAlbum);
       localStorage.setItem('lastfm_current_album', JSON.stringify(selectedAlbum));
       localStorage.setItem('lastfm_scrobble_start', Date.now().toString());
 
@@ -187,7 +241,10 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    localStorage.clear();
+    localStorage.removeItem('lastfm_sk');
+    localStorage.removeItem('lastfm_username');
+    localStorage.removeItem('lastfm_current_album');
+    localStorage.removeItem('lastfm_scrobble_start');
     setSessionKey(null);
     setUsername(null);
     setSearchTerm('');
@@ -214,17 +271,18 @@ export default function App() {
           <Header username={username} onLogout={handleLogout} />
 
           {appState !== 'SCROBBLING' && (
-            <Search 
-              searchTerm={searchTerm} 
+            <Search
+              searchTerm={searchTerm}
               onSearchChange={handleSearchChange}
               loading={loadingSearch}
               showDropdown={showDropdown}
               results={searchResults}
+              recentAlbums={recentAlbums}
               onSelectAlbum={handleSelectAlbum}
             />
           )}
 
-          <VinylPlayer 
+          <VinylPlayer
             album={selectedAlbum}
             appState={appState}
             isPlaying={isPlaying}
@@ -236,7 +294,7 @@ export default function App() {
         </>
       )}
 
-      <Footer/>
+      <Footer />
     </div>
   );
 }
